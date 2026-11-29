@@ -1,1 +1,5 @@
-
+streamlit
+pymupdf
+rapidocr-onnxruntime
+pandas
+openpyxl
