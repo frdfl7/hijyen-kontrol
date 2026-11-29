@@ -21,7 +21,7 @@ if not st.session_state.giris_yapildi:
             st.error("Hatalı şifre.")
     st.stop()
 
-st.title("Hijyen Belgesi Toplu Tarama & PDF Kontrolü")
+st.title("Hijyen Belgesi Toplu Tarama & e-Devlet Takip Paneli")
 
 @st.cache_resource
 def load_ocr():
@@ -64,6 +64,7 @@ def read_document_text(file_bytes, filename):
 def analyze_doc(file_bytes, filename):
     raw_text, preview_img = read_document_text(file_bytes, filename)
     norm_text = normalize_tr(raw_text)
+    compact_text = re.sub(r"\s+", "", norm_text)
     compact_digits = re.sub(r"\s+", "", raw_text)
 
     base_name = re.sub(r"\.(pdf|png|jpg|jpeg)$", "", filename, flags=re.IGNORECASE)
@@ -71,14 +72,15 @@ def analyze_doc(file_bytes, filename):
     name_parts = [p for p in clean_name.split() if len(p) >= 2]
 
     if name_parts and all(part in norm_text for part in name_parts):
-        isim_sonuc = "DOĞRU (İsim Eşleşti)"
+        isim_sonuc = "Eşleşti"
     else:
-        isim_sonuc = "DİKKAT (İsim Eşleşmedi)"
+        isim_sonuc = "Farklı / Kontrol Et"
 
-    if "HALK EGITIM" in norm_text:
-        kurum_sonuc = "DOĞRU (Halk Eğitimi Merkezi)"
+    hem_keywords = ["HALKEGITIM", "EGITIMMERKEZ", "HAYATBOYU", "MILLIEGITIM"]
+    if any(k in compact_text for k in hem_keywords):
+        kurum_sonuc = "HEM / MEB Onaylı"
     else:
-        kurum_sonuc = "DİKKAT (HEM İbaresi Yok)"
+        kurum_sonuc = "İbare Bulunamadı"
 
     tckn_list = re.findall(r"[1-9][0-9]{10}", compact_digits)
     tckn = tckn_list[0] if tckn_list else "Okunamadı"
@@ -86,46 +88,79 @@ def analyze_doc(file_bytes, filename):
     tokens = re.findall(r"\b[A-Z0-9]{10,25}\b", norm_text)
     barcode = next((t for t in tokens if len(re.findall(r"[A-Z]", t)) >= 2 and len(re.findall(r"[0-9]", t)) >= 3), "Okunamadı")
 
+    default_status = "Bekliyor" if (tckn != "Okunamadı" and barcode != "Okunamadı") else "Okunamadı"
+
     return {
+        "e-Devlet Durumu": default_status,
         "Dosya Adı": filename,
-        "İsim Soyisim Kontrolü": isim_sonuc,
-        "Kurum (HEM) Kontrolü": kurum_sonuc,
         "T.C. Kimlik No": tckn,
         "Barkod No": barcode,
+        "İsim Eşleşmesi": isim_sonuc,
+        "Kurum Tespiti": kurum_sonuc,
+        "Not": "",
         "preview_img": preview_img
     }
 
 if uploaded_files:
-    records = []
-    bar = st.progress(0)
-    for i, f in enumerate(uploaded_files):
-        records.append(analyze_doc(f.read(), f.name))
-        bar.progress((i + 1) / len(uploaded_files))
+    file_sig = tuple((f.name, f.size) for f in uploaded_files)
+    if st.session_state.get("last_sig") != file_sig:
+        records = []
+        bar = st.progress(0)
+        for i, f in enumerate(uploaded_files):
+            records.append(analyze_doc(f.read(), f.name))
+            bar.progress((i + 1) / len(uploaded_files))
+        st.session_state.records = records
+        st.session_state.last_sig = file_sig
 
+    records = st.session_state.records
     df = pd.DataFrame([{k: v for k, v in r.items() if k != "preview_img"} for r in records])
-    st.dataframe(df, use_container_width=True)
+
+    st.info("Tablodaki 'e-Devlet Durumu' hücresine tıklayarak Geçerli / Şüpheli seçebilir, sağ üstteki kopyala simgesiyle Barkod ve T.C. numaralarını tek tıkla kopyalayabilirsiniz.")
+
+    edited_df = st.data_editor(
+        df,
+        use_container_width=True,
+        hide_index=True,
+        column_config={
+            "e-Devlet Durumu": st.column_config.SelectboxColumn(
+                "e-Devlet Durumu",
+                options=["Bekliyor", "Geçerli", "Şüpheli / Sahte", "Okunamadı"],
+                required=True,
+            ),
+            "Not": st.column_config.TextColumn("Not", width="medium"),
+        },
+        disabled=["Dosya Adı", "T.C. Kimlik No", "Barkod No", "İsim Eşleşmesi", "Kurum Tespiti"],
+    )
+
+    c_stat1, c_stat2, c_stat3, c_stat4 = st.columns(4)
+    c_stat1.metric("Toplam Belge", len(edited_df))
+    c_stat2.metric("Geçerli", int((edited_df["e-Devlet Durumu"] == "Geçerli").sum()))
+    c_stat3.metric("Bekliyor", int((edited_df["e-Devlet Durumu"] == "Bekliyor").sum()))
+    c_stat4.metric("Şüpheli / Okunamadı", int(edited_df["e-Devlet Durumu"].isin(["Şüpheli / Sahte", "Okunamadı"]).sum()))
 
     output = io.BytesIO()
     with pd.ExcelWriter(output, engine="openpyxl") as writer:
-        df.to_excel(writer, index=False, sheet_name="Hijyen_Kontrol")
+        edited_df.to_excel(writer, index=False, sheet_name="Hijyen_Kontrol")
 
     st.download_button(
-        label="Sonuçları Excel Olarak İndir",
+        label="İşaretlenmiş Sonuçları Excel Olarak İndir",
         data=output.getvalue(),
         file_name="Hijyen_Kontrol_Sonucu.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     )
 
     st.divider()
-    st.subheader("e-Devlet Mobil Uygulamasından Karekod Okutma")
-    for r in records:
+    st.subheader("Hızlı Kopyalama & Karekod Önizleme")
+    for idx, r in enumerate(records):
+        durum = edited_df.iloc[idx]["e-Devlet Durumu"]
         c1, c2 = st.columns([1, 2])
         with c1:
             st.image(r["preview_img"], caption=r["Dosya Adı"], width=230)
         with c2:
-            st.markdown(f"### {r['Dosya Adı']}")
-            st.write(f"**İsim Kontrolü:** {r['İsim Soyisim Kontrolü']}")
-            st.write(f"**Kurum Kontrolü:** {r['Kurum (HEM) Kontrolü']}")
-            st.write(f"**T.C. Kimlik No:** {r['T.C. Kimlik No']}")
-            st.write(f"**Barkod No:** `{r['Barkod No']}`")
+            st.markdown(f"### {r['Dosya Adı']} — `{durum}`")
+            st.write("**T.C. Kimlik No (Kopyalamak için sağ üstteki simgeye basın):**")
+            st.code(r["T.C. Kimlik No"], language=None)
+            st.write("**Barkod No (Kopyalamak için sağ üstteki simgeye basın):**")
+            st.code(r["Barkod No"], language=None)
+            st.write(f"**İsim:** {r['İsim Eşleşmesi']} | **Kurum:** {r['Kurum Tespiti']}")
         st.divider()
