@@ -1,5 +1,6 @@
 streamlit
 pymupdf
 rapidocr-onnxruntime
+opencv-python-headless
 pandas
 openpyxl
