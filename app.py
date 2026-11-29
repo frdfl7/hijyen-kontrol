@@ -39,6 +39,41 @@ def normalize_tr(text):
     tr_map = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
     return text.translate(tr_map).upper()
 
+def is_valid_tckn(tckn_str):
+    if not re.fullmatch(r"[1-9][0-9]{10}", tckn_str):
+        return False
+    d = [int(c) for c in tckn_str]
+    odd_sum = d[0] + d[2] + d[4] + d[6] + d[8]
+    even_sum = d[1] + d[3] + d[5] + d[7]
+    d10 = ((odd_sum * 7) - even_sum) % 10
+    if d10 != d[9]:
+        return False
+    d11 = sum(d[:10]) % 10
+    return d11 == d[10]
+
+def extract_tckn(raw_text, norm_text):
+    # Önce T.C. / Kimlik / TCKN ifadelerine yakın 11 haneli sayıları ara
+    context_matches = re.findall(
+        r"(?:T\.?\s*C\.?|TCKN|KIMLIK\s*NO|KIMLIK)[^\d]{0,25}([1-9][0-9]{10})",
+        norm_text
+    )
+    for cand in context_matches:
+        if is_valid_tckn(cand):
+            return cand
+
+    # Metindeki tüm 11 haneli adayları tara (boşluklu yazılmışsa birleştirerek)
+    compact_digits = re.sub(r"\s+", "", raw_text)
+    candidates = re.findall(r"[1-9][0-9]{10}", compact_digits)
+    for cand in candidates:
+        if is_valid_tckn(cand):
+            return cand
+
+    if context_matches:
+        return context_matches[0]
+    if candidates:
+        return candidates[0]
+    return "Okunamadı"
+
 def read_document_text(file_bytes, filename):
     ext = filename.lower().split(".")[-1]
     full_text = ""
@@ -65,7 +100,6 @@ def analyze_doc(file_bytes, filename):
     raw_text, preview_img = read_document_text(file_bytes, filename)
     norm_text = normalize_tr(raw_text)
     compact_text = re.sub(r"\s+", "", norm_text)
-    compact_digits = re.sub(r"\s+", "", raw_text)
 
     base_name = re.sub(r"\.(pdf|png|jpg|jpeg)$", "", filename, flags=re.IGNORECASE)
     clean_name = normalize_tr(re.sub(r"[_\-\d]+", " ", base_name))
@@ -82,8 +116,7 @@ def analyze_doc(file_bytes, filename):
     else:
         kurum_sonuc = "İbare Bulunamadı"
 
-    tckn_list = re.findall(r"[1-9][0-9]{10}", compact_digits)
-    tckn = tckn_list[0] if tckn_list else "Okunamadı"
+    tckn = extract_tckn(raw_text, norm_text)
 
     tokens = re.findall(r"\b[A-Z0-9]{10,25}\b", norm_text)
     barcode = next((t for t in tokens if len(re.findall(r"[A-Z]", t)) >= 2 and len(re.findall(r"[0-9]", t)) >= 3), "Okunamadı")
